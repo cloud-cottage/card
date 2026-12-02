@@ -16,6 +16,9 @@ const INDEX_FIELDS = [
   'courtesy_name',
   'art_name',
   'zhaihao',
+  // v1.155：加两个年份以供前端派生朝代（成熟年代优先、否则出生年）；dynasty 待前端切完后删
+  'birth_year',
+  'mature_year',
   'dynasty',
   'tags',
   'cbdb_id',
@@ -523,7 +526,14 @@ function asTextArray(v) {
   return v.filter((x) => typeof x === 'string');
 }
 
-/** 投影一行：固定 10 字段，顺序即 INDEX_FIELDS；include_biehao 时追加 2 个 */
+/** 年份：可解析成有限数字就归一成数字（库里有 int 也有 '1930' 这种字符串），缺/坏 ⇒ 0（数据层 0 占位口径） */
+function asYear(v) {
+  if (v === null || v === undefined || v === '') return 0;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** 投影一行：字段顺序即 INDEX_FIELDS（含 v1.155 两个年份）；include_biehao 时追加 2 个 */
 function projectIndexRow(doc, includeBiehao) {
   const row = {
     person_id: asText(doc.person_id || doc._id),
@@ -537,6 +547,9 @@ function projectIndexRow(doc, includeBiehao) {
     courtesy_name: asText(doc.courtesy_name),
     art_name: asText(doc.art_name),
     zhaihao: asText(doc.zhaihao),
+    // v1.155：两个年份供前端派生朝代（mature_year 优先、否则 birth_year）；dynasty 待前端切完后删
+    birth_year: asYear(doc.birth_year),
+    mature_year: asYear(doc.mature_year),
     dynasty: asText(doc.dynasty),
     tags: asTextArray(doc.tags),
     cbdb_id: asText(doc.cbdb_id),

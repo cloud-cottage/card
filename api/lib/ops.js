@@ -40,6 +40,9 @@ const WRITABLE_FIELDS = [
   'zhaihao_alts',
   'dynasty',
   'birth_year',
+  // 成熟年代（年份数字）；xiai 新增字段 v1.154。与 birth_year 同一条值域路径：
+  // 不在 STRING_FIELDS ⇒ 不做字符串化，原样落库（无额外类型门，与 birth_year 逐字一致）
+  'mature_year',
   'death_year',
   'native_place',
   'biography',

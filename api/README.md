@@ -23,11 +23,11 @@ CARD 主数据库（CloudBase `liwu-cny1313-d1gb2fukyb7cb19bb`）的单一云函
 | `updatePersonFields` | `{person_id, fields:{...}?, clear?:[key…], source}` | `{ok:true, person_id, version, changed, skipped}`；白名单字段，`version` +1，`updated_by=source` |
 | `upsertPerson` | `{person, source}` | `{ok:true, person_id, created, via, version, changed}`；三级去重见下 |
 | `exportPersons` | `{}` | `{ok:true, rows}`（全量，供导出静态快照） |
-| `getIndex` | `{include_biehao?:false, since?:'<ISO>'}` | `{ok:true, generated_at, count, rows}`（轻量索引：固定 11 字段；`include_biehao:true` 另带 `biehao_text, zhaihao_alts`；`since` 只回 `updated_at` 更晚的行） |
+| `getIndex` | `{include_biehao?:false, since?:'<ISO>'}` | `{ok:true, generated_at, count, rows}`（轻量索引：固定 12 字段；`include_biehao:true` 另带 `biehao_text, zhaihao_alts`；`since` 只回 `updated_at` 更晚的行） |
 
-`updatePersonFields` 白名单（`lib/ops.js#WRITABLE_FIELDS`）：`name/family_name/given_name/courtesy_name/courtesy_alt_names/art_name/biehao_text/zhaihao/zhaihao_alts/birth_year/death_year/native_place/biography/tags` ＋ 9 个 xiai 来源字符串字段 `gender/cbdb_id/years_lived/birth_era_text/death_era_text/native_place_chs/biography_chs` …（`STRING_FIELDS` 全表见 `lib/ops.js#STRING_FIELDS`，含繁体 `family_name_cht/given_name_cht`）。白名单外字段 ⇒ `INVALID_FIELD`。
+`updatePersonFields` 白名单（`lib/ops.js#WRITABLE_FIELDS`，去重后 25 键）：`name/family_name/given_name/courtesy_name/courtesy_alt_names/art_name/biehao_text/zhaihao/zhaihao_alts/renowned_name/birth_year/mature_year/death_year/native_place/biography/tags` ＋ 10 个字符串字段 `gender/cbdb_id/years_lived/birth_era_text/death_era_text/native_place_chs/biography_chs` …（`STRING_FIELDS` 全表见 `lib/ops.js#STRING_FIELDS`，含繁体 `family_name_cht/given_name_cht` 与通称 `renowned_name` —— 该键在两张表里**各显式列一次**，追加时按“缺席才追加”去重）。白名单外字段 ⇒ `INVALID_FIELD`。
 
-- 7 个扩字段（`lib/ops.js#STRING_FIELDS`）**一律按字符串落库**（非字符串标量 `String()` 化），且**空值不写**：`''`/`null`/纯空白视为“不改动”，既不进 `update` 也不算 `changed`（回包 `skipped` 列出被跳过的键）。要清空这些字段走下方 `clear` 通道。
+- 10 个字符串字段（`lib/ops.js#STRING_FIELDS`）**一律按字符串落库**（非字符串标量 `String()` 化），且**空值不写**：`''`/`null`/纯空白视为“不改动”，既不进 `update` 也不算 `changed`（回包 `skipped` 列出被跳过的键）。要清空这些字段走下方 `clear` 通道。
 - **`name` 是派生面**：本单涉及 `family_name` / `given_name` / `family_name_cht` / `given_name_cht` 任一键（`fields` 或 `clear` 皆算）⇒ **同一份 `update` 内**重算 `name` ＝ `family_name_cht || family_name` ＋ `given_name_cht || given_name`（繁体优先），两侧皆空 ⇒ 写 `''`（绝不 `undefined`）；重算值与现值相同 ⇒ 不进 `changed`、零额外写。**四键全不涉 ⇒ `name` 一字不动**（不揭盖重写）。同单显式传 `name` 时以派生值为准。
 
 ### `updatePersonFields` 的显式清空通道 `clear`
@@ -41,7 +41,7 @@ CARD 主数据库（CloudBase `liwu-cny1313-d1gb2fukyb7cb19bb`）的单一云函
 - **未传 `clear`（或 `clear: []`）⇒ 行为逐字不变**：空值仍被跳过（`STRING_FIELDS` 进 `skipped`、非 STRING 字段照旧落库）、`fields` 仍必须是非空对象。
 - `clear` 在场时 `fields` 可缺席 / 可空（纯清空调用）；`clear` 非数组 ⇒ `INVALID_ARG`。
 - 幂等：该键本就是空值 ⇒ 不进 `changed`、零写、不加 `version`。
-- 自检：`node scripts/verify-update-person-fields.mjs`（离线假 DB，29 条，失败退出码 1）。
+- 自检：`node scripts/verify-update-person-fields.mjs`（离线假 DB，35 条，失败退出码 1）。
 
 ### `upsertPerson` 去重与写盘语义
 
@@ -57,9 +57,10 @@ CARD 主数据库（CloudBase `liwu-cny1313-d1gb2fukyb7cb19bb`）的单一云函
 
 ### `getIndex`：轻量索引（只读）
 
-给 xiai 广场/名录用的薄投影，比全量 `exportPersons` 小数倍（当前 573 行：11 字段约 46 KB，全量约 640 KB）。
+给 xiai 广场/名录用的薄投影，比全量 `exportPersons` 小数倍（2026-12-03 实测 579 行：瘦版 14 键 ≈ 208 KB / gzip ≈ 23 KB，全版 16 键 ≈ 260 KB / gzip ≈ 38 KB，全量约 640 KB）。
 
-- **行字段固定 11 个**（`lib/ops.js#INDEX_FIELDS`）：`person_id / name / family_name / given_name / courtesy_name / art_name / zhaihao / birth_year / mature_year / tags / cbdb_id`；缺失一律 `""` / `[]` / 年份 `0`，不省键。
+- **行字段固定 12 个**（`lib/ops.js#INDEX_FIELDS`）：`person_id / name / renowned_name / family_name / given_name / courtesy_name / art_name / zhaihao / birth_year / mature_year / tags / cbdb_id`；缺失一律 `""` / `[]` / 年份 `0`，不省键。
+- **2026-12-03：索引键面 11 → 12，新增 `renowned_name`（通称 / 享名）**，键序紧随 `name`；有值 ⇒ 详情页当主名显示、`name` 小字附后，无值 `''` ⇒ 一切照旧（`name` 重算仍只看 `family_name`/`given_name`/`*_cht` 四键，通称**不参与**）。
 - **S4-C：`dynasty` 已从索引键面删除**（12 → 11）—— 前端 S4-D 已不再读人物 `dynasty`，朝代由 `mature_year`（缺则 `birth_year`）派生。`projectIndexRow` 同步不再产出该键；`projectIndexRow` 另带 2026-11-15 起的 `family_name_cht` / `given_name_cht` 两键（`INDEX_FIELDS` 未列，本单不动）。
 - `include_biehao === true`（严格布尔）时每行多 `biehao_text` / `zhaihao_alts` 两个字段（`INDEX_EXTRA_FIELDS`），供全站搜索用。
 - `since`（ISO 字符串）：只回 `updated_at` 严格晚于该时刻的行（没有 `updated_at` 的行一律保留）。非法时间 ⇒ `INVALID_ARG`。

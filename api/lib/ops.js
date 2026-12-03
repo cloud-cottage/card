@@ -11,6 +11,9 @@ const DEFAULT_SEARCH_LIMIT = 50;
 const INDEX_FIELDS = [
   'person_id',
   'name',
+  // 2026-12-03：**通称 / 享名**（如「陳巨來」）。有值 ⇒ 详情页当主名显示、`name` 小字附后；
+  // 无值（`''`）⇒ 一切照旧。索引键面 11 → 12（`projectIndexRow` 同步产出，紧随 `name`）。
+  'renowned_name',
   'family_name',
   'given_name',
   'courtesy_name',
@@ -44,6 +47,9 @@ const WRITABLE_FIELDS = [
   'biehao_text',
   'zhaihao',
   'zhaihao_alts',
+  // 通称 / 享名（2026-12-03）：**只写本人通称**，与 `name` 无关 —— 姓/名四键重算 `name`
+  // 的触发面（`NAME_SOURCE_KEYS`）不含它，改它**不**重算 `name`。
+  'renowned_name',
   'birth_year',
   // 成熟年代（年份数字）；xiai 新增字段 v1.154。与 birth_year 同一条值域路径：
   // 不在 STRING_FIELDS ⇒ 不做字符串化，原样落库（无额外类型门，与 birth_year 逐字一致）
@@ -71,13 +77,24 @@ const STRING_FIELDS = [
      空值不写（与 STRING_FIELDS 同规则），绝不冲掉已有值。 */
   'family_name_cht',
   'given_name_cht',
+  /* 2026-12-03：**通称 / 享名** `renowned_name`（如「陳巨來」）。
+     进 `STRING_FIELDS` 的理由逐字同上族：一律按字符串落库、空值不写（`fields:''` ⇒ `skipped`、
+     零写，绝不冲掉已有值）；清空**必须**走 `clear:['renowned_name']` 显式通道 ⇒ 置 `''`。
+     它**不在** `NAME_SOURCE_KEYS` ⇒ 不参与 `name` 重算。 */
+  'renowned_name',
 ];
 // `clear`（显式清空通道）置空时按**数组形态**落 `[]` 的白名单键；其余白名单键一律落 `''`。
 // 三键与 `personSearchText` / `projectIndexRow` 认定的数组面逐字同集（`tags` /
 // `courtesy_alt_names` / `zhaihao_alts`），不另抄第二份数组清单。
 const CLEAR_ARRAY_FIELDS = new Set(['tags', 'courtesy_alt_names', 'zhaihao_alts']);
 const STRING_FIELD_SET = new Set(STRING_FIELDS);
-WRITABLE_FIELDS.push(...STRING_FIELDS);
+/* 逐键追加：**已出现在上方白名单里的键不再重复入表** —— `renowned_name`（2026-12-03）在
+   `WRITABLE_FIELDS` 与 `STRING_FIELDS` **两处显式各列一次**（白名单面 / 字符串面分开可核对），
+   此处按“缺席才追加”⇒ `WRITABLE_FIELDS` 里每键**只出现一次**（既有键今日两表零重叠，顺序与
+   行为逐字不变；重叠键的语义本就等同，去重只去掉重复项）。 */
+for (const k of STRING_FIELDS) {
+  if (WRITABLE_FIELDS.indexOf(k) === -1) WRITABLE_FIELDS.push(k);
+}
 const WRITABLE = new Set(WRITABLE_FIELDS);
 
 // upsertPerson 可写字段 = 白名单 + `sources`（服务端去重的依据）。
@@ -605,6 +622,8 @@ function projectIndexRow(doc, includeBiehao) {
   const row = {
     person_id: asText(doc.person_id || doc._id),
     name: asText(doc.name),
+    // 2026-12-03：通称 / 享名（键序紧随 `name`，与 `INDEX_FIELDS` 同步；缺 ⇒ `''` 不省键）。
+    renowned_name: asText(doc.renowned_name),
     /* **2026-11-15**：索引同时带两面 —— `*_cht` 给 xiai（繁体辨识/展示），
        旧 `family_name` / `given_name`（简体标识面）保留，供其它项目与兼容回落。 */
     family_name: asText(doc.family_name),

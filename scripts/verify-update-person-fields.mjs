@@ -23,7 +23,12 @@
  *   ⑧ **S4-C：`dynasty` / `dynasty_source` 移出键表** —— `fields:{dynasty}` 与
  *      `clear:[…,'dynasty']` 皆 `INVALID_FIELD` **整单拒**（零读零写、同单合法键不改）；
  *      `WRITABLE_FIELDS` / `MODEL_FIELDS` 不再含这两键；`getIndex` 行键面
- *      ＝ `INDEX_FIELDS` **恰 11 键**、**不含 `dynasty`**（别号面 15 键同样不含）。
+ *      ＝ `INDEX_FIELDS` **恰 12 键**、**不含 `dynasty`**（别号面 16 键同样不含）。
+ *   ⑨ **`renowned_name`（通称 / 享名，2026-12-03）** —— ① 写入成功且回读一致（且**不**触发
+ *      `name` 重算）；② `clear:['renowned_name']` 可清空（置 `''`）；③ `getIndex` 行面含
+ *      `renowned_name`（`INDEX_FIELDS` 恰 12 键 ＋ 2 枚 `_cht` ＝ 14 键、别号面 16 键，
+ *      键序与 `INDEX_FIELDS` 逐字一致）；④ **负对照**：改 `family_name` ⇒ `name` 重算、
+ *      `renowned_name` **一字不变**且**不在 `update` 载荷里**。
  *
  * 纪律：断言失败 ⇒ 退出码 1；不打印任何密钥（本套件根本不读密钥）。
  * 用法：node scripts/verify-update-person-fields.mjs
@@ -32,6 +37,7 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readFile } from 'node:fs/promises';
 
 const require = createRequire(import.meta.url);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -534,9 +540,9 @@ check('R4', "`clear:['given_name']` ⇒ `given_name` 置 `''`、`name` 重算为
 });
 
 /* ===========================================================================
-   ⑧ S4-C：`dynasty` / `dynasty_source` 移出键表 —— 写面整单拒、索引面 11 键
+   ⑧ S4-C：`dynasty` / `dynasty_source` 移出键表 —— 写面整单拒、索引面 12 键
    =========================================================================== */
-console.log(JSON.stringify({ section: '7', title: 'S4-C：dynasty 移出键表（写面 INVALID_FIELD 整单拒 / getIndex 行键面 11 键）' }));
+console.log(JSON.stringify({ section: '7', title: 'S4-C：dynasty 移出键表（写面 INVALID_FIELD 整单拒 / getIndex 行键面 12 键）' }));
 
 /* D1：`updatePersonFields` 传 `dynasty` ⇒ `INVALID_FIELD` **整单拒**（`fields` 与 `clear` 两条通道同一把白名单尺） */
 fresh();
@@ -574,7 +580,7 @@ check('D1', '`dynasty` 已移出 `WRITABLE_FIELDS` ⇒ `fields:{dynasty}` 与 `c
   modelHasDynastySource: ops.MODEL_FIELDS.indexOf('dynasty_source') !== -1
 });
 
-/* D2：`getIndex` 行键面 —— `INDEX_FIELDS` 恰 11 键、两路行都**不含 `dynasty`** */
+/* D2：`getIndex` 行键面 —— `INDEX_FIELDS` 恰 12 键、两路行都**不含 `dynasty`** */
 fresh();
 const idx = await ops.getIndex(store.db, {});
 const idxBiehao = await ops.getIndex(store.db, { include_biehao: true });
@@ -584,19 +590,19 @@ const biehaoKeys = Object.keys((idxBiehao.rows && idxBiehao.rows[0]) || {});
    `INDEX_FIELDS` 从未列过 —— 本单不动它们）⇒ 先滤掉再与 `INDEX_FIELDS` 逐字对拍。 */
 const CHT_KEYS = ['family_name_cht', 'given_name_cht'];
 const rowBaseKeys = idxKeys.filter((key) => CHT_KEYS.indexOf(key) === -1);
-const ELEVEN = [
-  'person_id', 'name', 'family_name', 'given_name', 'courtesy_name',
+const TWELVE = [
+  'person_id', 'name', 'renowned_name', 'family_name', 'given_name', 'courtesy_name',
   'art_name', 'zhaihao', 'birth_year', 'mature_year', 'tags', 'cbdb_id'
 ];
-check('D2', '`getIndex` 行键面：`INDEX_FIELDS` **恰 11 键**且不含 `dynasty`；投影行**不含 `dynasty`**（行面 ＝ `INDEX_FIELDS` ＋ 2 个 `_cht` 键 ⇒ 13 键；`include_biehao` ⇒ 15 键），键序与 `INDEX_FIELDS` 逐字一致', {
-  indexFieldCount: 11,
-  indexFields: ELEVEN,
+check('D2', '`getIndex` 行键面：`INDEX_FIELDS` **恰 12 键**且不含 `dynasty`；投影行**不含 `dynasty`**（行面 ＝ `INDEX_FIELDS` ＋ 2 个 `_cht` 键 ⇒ 14 键；`include_biehao` ⇒ 16 键），键序与 `INDEX_FIELDS` 逐字一致', {
+  indexFieldCount: 12,
+  indexFields: TWELVE,
   indexHasDynasty: false,
   rowCount: 1,
-  rowKeyCount: 13,
+  rowKeyCount: 14,
   rowHasDynasty: false,
-  rowBaseKeys: ELEVEN,
-  biehaoRowKeyCount: 15,
+  rowBaseKeys: TWELVE,
+  biehaoRowKeyCount: 16,
   biehaoHasDynasty: false
 }, {
   indexFieldCount: ops.INDEX_FIELDS.length,
@@ -608,6 +614,134 @@ check('D2', '`getIndex` 行键面：`INDEX_FIELDS` **恰 11 键**且不含 `dyna
   rowBaseKeys,
   biehaoRowKeyCount: biehaoKeys.length,
   biehaoHasDynasty: biehaoKeys.indexOf('dynasty') !== -1
+});
+
+/* ===========================================================================
+   ⑨ `renowned_name`（通称 / 享名，2026-12-03）
+   写入 / 清空 / 索引行面 / 负对照（改姓不卷通称）。**只用内存假 DB**，不碰真库。
+   =========================================================================== */
+console.log(JSON.stringify({ section: '8', title: 'renowned_name：写入、clear 清空、getIndex 行面 12+2 键、改 family_name 不卷它' }));
+
+/* 自备种子：在 `NAME_SEED` 上加一枚通称（**内存假行**，非真实人物数据） */
+const RENOWNED_SEED = Object.assign({}, NAME_SEED, { renowned_name: '某通稱' });
+
+/* W1：写入成功且回读一致；通称**不是** `name` 重算的输入（`update` 载荷里没有 `name`） */
+fresh([RENOWNED_SEED]);
+ops.invalidateIndexCache();
+const w1 = await update({ person_id: PERSON_ID, fields: { renowned_name: '測試通稱' }, source: 'test' });
+check('W1', '`fields:{renowned_name}` ⇒ `ok`、`changed:[\"renowned_name\"]`、回读值逐字一致、`version` +1、**恰一次** update；且 `name` 一字不动（载荷里**没有** `name` 键 —— 通称不进重算触发面）', {
+  ok: true,
+  changed: ['renowned_name'],
+  value: '測試通稱',
+  name: '陳巨來',
+  nameInPatch: '__absent__',
+  version: 8,
+  updates: 1
+}, {
+  ok: w1.ok,
+  changed: w1.changed,
+  value: store.row().renowned_name,
+  name: store.row().name,
+  nameInPatch: Object.prototype.hasOwnProperty.call(store.stats.updates[0], 'name') ? store.stats.updates[0].name : '__absent__',
+  version: store.row().version,
+  updates: store.stats.updates.length
+});
+
+/* W1b：`STRING_FIELDS` 语义 —— 空值经 `fields` 一律跳过（清空只能走 `clear`） */
+fresh([RENOWNED_SEED]);
+const w1b = await update({ person_id: PERSON_ID, fields: { renowned_name: '' }, source: 'test' });
+check('W1b', '`renowned_name` ∈ `STRING_FIELDS` ⇒ `fields:{renowned_name:\"\"}` 空值进 `skipped`、`changed:[]`、**零写**、行原封（清空必须走 `clear`）', {
+  ok: true,
+  skipped: ['renowned_name'],
+  changed: [],
+  updates: 0,
+  value: '某通稱'
+}, {
+  ok: w1b.ok,
+  skipped: w1b.skipped,
+  changed: w1b.changed,
+  updates: store.stats.updates.length,
+  value: store.row().renowned_name
+});
+
+/* W2：`clear:['renowned_name']` 可清空（标量 ⇒ `''`） */
+fresh([RENOWNED_SEED]);
+const w2 = await update({ person_id: PERSON_ID, clear: ['renowned_name'], source: 'test' });
+check('W2', "`clear:['renowned_name']` ⇒ 置 `''`、`changed` 含它、`version` +1、**恰一次** update、回读一致", {
+  ok: true,
+  changed: ['renowned_name'],
+  value: '',
+  version: 8,
+  updates: 1
+}, {
+  ok: w2.ok,
+  changed: w2.changed,
+  value: store.row().renowned_name,
+  version: store.row().version,
+  updates: store.stats.updates.length
+});
+
+/* W3：`getIndex` 行面含 `renowned_name`（键序紧随 `name`）＋ 三张键表逐个核对 */
+fresh([RENOWNED_SEED]);
+ops.invalidateIndexCache();
+const w3 = await ops.getIndex(store.db, {});
+const w3b = await ops.getIndex(store.db, { include_biehao: true });
+const w3Row = (w3.rows && w3.rows[0]) || {};
+const w3bRow = (w3b.rows && w3b.rows[0]) || {};
+const w3Keys = Object.keys(w3Row);
+const w3bKeys = Object.keys(w3bRow);
+check('W3', '`getIndex` 两路行面都含 `renowned_name`（值 `某通稱`）；`INDEX_FIELDS` 恰 12 键、紧随 `name`（位 2）；行面 14 键（12＋2 枚 `_cht`）、别号面 16 键；`WRITABLE_FIELDS` / `STRING_FIELDS` / `MODEL_FIELDS` 三表皆含且**只出现一次**', {
+  rowHasKey: true,
+  rowValue: '某通稱',
+  biehaoHasKey: true,
+  indexFieldCount: 12,
+  indexPos: 2,
+  rowKeyCount: 14,
+  biehaoRowKeyCount: 16,
+  writableCount: 1,
+  stringHas: true,
+  modelHas: true
+}, {
+  rowHasKey: w3Keys.indexOf('renowned_name') !== -1,
+  rowValue: w3Row.renowned_name,
+  biehaoHasKey: w3bKeys.indexOf('renowned_name') !== -1,
+  indexFieldCount: ops.INDEX_FIELDS.length,
+  indexPos: ops.INDEX_FIELDS.indexOf('renowned_name'),
+  rowKeyCount: w3Keys.length,
+  biehaoRowKeyCount: w3bKeys.length,
+  writableCount: ops.WRITABLE_FIELDS.filter((k) => k === 'renowned_name').length,
+  stringHas: ops.STRING_FIELDS.indexOf('renowned_name') !== -1,
+  modelHas: ops.MODEL_FIELDS.indexOf('renowned_name') !== -1
+});
+
+/* W4：负对照 —— 改 `family_name` ⇒ `name` 重算，`renowned_name` **一字不变**且不进载荷 */
+fresh([RENOWNED_SEED]);
+const w4 = await update({ person_id: PERSON_ID, fields: { family_name: '林' }, source: 'test' });
+check('W4', '改 `family_name` ⇒ `name` 重算 `林巨來`（`changed` 含 `family_name`+`name`、恰一次 update），而 `renowned_name` 保持 `某通稱`、**不在 `update` 载荷里**（重算只看 `family_name`/`given_name`/`*_cht`，绝不卷通称）', {
+  ok: true,
+  changed: ['family_name', 'name'],
+  name: '林巨來',
+  renownedName: '某通稱',
+  renownedInPatch: '__absent__',
+  updates: 1
+}, {
+  ok: w4.ok,
+  changed: w4.changed,
+  name: store.row().name,
+  renownedName: store.row().renowned_name,
+  renownedInPatch: Object.prototype.hasOwnProperty.call(store.stats.updates[0], 'renowned_name') ? store.stats.updates[0].renowned_name : '__absent__',
+  updates: store.stats.updates.length
+});
+
+/* W5：`UPSERT_WRITABLE_FIELDS` / `MODEL_FIELDS` 是 `WRITABLE_FIELDS` 的**派生**（不是另抄一份）
+   —— 钉住源码里的 `concat(['sources'])` 形态，白名单加键即自动生效。 */
+const opsSrc = await readFile(path.join(HERE, '..', 'api', 'lib', 'ops.js'), 'utf8');
+check('W5', '源码钉：`UPSERT_WRITABLE_FIELDS` 与 `MODEL_FIELDS` 皆由 `WRITABLE_FIELDS.concat(...)` 派生（白名单加 `renowned_name` ⇒ 两表自动含它）', {
+  upsertDerived: true,
+  modelDerived: true
+}, {
+  upsertDerived: /const UPSERT_WRITABLE_FIELDS = WRITABLE_FIELDS\.concat\(\['sources'\]\);/.test(opsSrc),
+  modelDerived: /const MODEL_FIELDS = WRITABLE_FIELDS\.concat\(\['person_id', 'sources'\]\);/.test(opsSrc)
 });
 
 /* ------------------------------------------------------------------ 汇总 */

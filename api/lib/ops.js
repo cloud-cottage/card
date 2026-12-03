@@ -16,10 +16,11 @@ const INDEX_FIELDS = [
   'courtesy_name',
   'art_name',
   'zhaihao',
-  // v1.155：加两个年份以供前端派生朝代（成熟年代优先、否则出生年）；dynasty 待前端切完后删
+  // v1.155：加两个年份以供前端派生朝代（成熟年代优先、否则出生年）。
+  // **S4-C**：`dynasty` 已从索引键面删除（12 → 11）—— 前端 S4-D 已不再读人物 `dynasty`，
+  // 朝代一律由 `mature_year`（缺则 `birth_year`）派生。
   'birth_year',
   'mature_year',
-  'dynasty',
   'tags',
   'cbdb_id',
 ];
@@ -31,6 +32,8 @@ const INDEX_TTL_MS = 60 * 1000;
 const INDEX_PAGE_SIZE = 1000;
 
 // 允许通过 updatePersonFields 写入的字段（白名单，逐字固定）
+// **S4-C**：`dynasty` 已移出白名单 —— 传入 `dynasty` ⇒ `INVALID_FIELD` 整单拒（人物朝代
+// 由 `mature_year` / `birth_year` 派生，不再接受手写）。
 const WRITABLE_FIELDS = [
   'name',
   'family_name',
@@ -41,7 +44,6 @@ const WRITABLE_FIELDS = [
   'biehao_text',
   'zhaihao',
   'zhaihao_alts',
-  'dynasty',
   'birth_year',
   // 成熟年代（年份数字）；xiai 新增字段 v1.154。与 birth_year 同一条值域路径：
   // 不在 STRING_FIELDS ⇒ 不做字符串化，原样落库（无额外类型门，与 birth_year 逐字一致）
@@ -70,15 +72,20 @@ const STRING_FIELDS = [
   'family_name_cht',
   'given_name_cht',
 ];
+// `clear`（显式清空通道）置空时按**数组形态**落 `[]` 的白名单键；其余白名单键一律落 `''`。
+// 三键与 `personSearchText` / `projectIndexRow` 认定的数组面逐字同集（`tags` /
+// `courtesy_alt_names` / `zhaihao_alts`），不另抄第二份数组清单。
+const CLEAR_ARRAY_FIELDS = new Set(['tags', 'courtesy_alt_names', 'zhaihao_alts']);
 const STRING_FIELD_SET = new Set(STRING_FIELDS);
 WRITABLE_FIELDS.push(...STRING_FIELDS);
 const WRITABLE = new Set(WRITABLE_FIELDS);
 
-// upsertPerson 可写字段 = 白名单 + 两个模型字段（sources 是服务端去重的依据，dynasty_source 由种子派生）
-// 与 updatePersonFields 共用 WRITABLE_FIELDS 这一份常量，不另抄一份
-const UPSERT_WRITABLE_FIELDS = WRITABLE_FIELDS.concat(['dynasty_source', 'sources']);
+// upsertPerson 可写字段 = 白名单 + `sources`（服务端去重的依据）。
+// 与 updatePersonFields 共用 WRITABLE_FIELDS 这一份常量，不另抄一份。
+// **S4-C**：`dynasty_source` 已随 `dynasty` 一并移出（两键写入一律不落库）。
+const UPSERT_WRITABLE_FIELDS = WRITABLE_FIELDS.concat(['sources']);
 
-const MODEL_FIELDS = WRITABLE_FIELDS.concat(['person_id', 'dynasty_source', 'sources']);
+const MODEL_FIELDS = WRITABLE_FIELDS.concat(['person_id', 'sources']);
 
 function fail(code, msg) {
   return { ok: false, code, msg };
@@ -229,10 +236,41 @@ async function updatePersonFields(db, payload) {
   const p = payload || {};
   const personId = p.person_id;
   if (!personId || typeof personId !== 'string') return fail('INVALID_ARG', 'person_id 必填');
+
+  /* ---- 显式清空通道（可选键 `clear`；本单新增）--------------------------------
+     载荷形如 `{person_id, fields?, clear?: ['key', …], source}`。
+     · **未传 `clear` ⇒ 下方字段路径逐字不变**（`STRING_FIELDS` 空值仍跳过、非 STRING
+       空值仍照写；`fields` 仍必须是非空对象）。
+     · 传了 ⇒ 必须是**字符串数组**，且**每一键都在 `WRITABLE_FIELDS` 白名单内**：
+       任一越界 / 非字符串 ⇒ `INVALID_FIELD` **整单拒**，且在**读行之前**返回
+       ⇒ 零读零写（被拒批次一键也不清，不存在部分成功）。
+     · `clear: []`（空数组）≡ 未传 ⇒ 走下方字段路径（`fields` 仍须非空）。 */
+  const clearKeys = [];
+  if (Object.prototype.hasOwnProperty.call(p, 'clear')) {
+    if (!Array.isArray(p.clear)) return fail('INVALID_ARG', 'clear 必须是数组');
+    const badClear = [];
+    for (const k of p.clear) {
+      if (typeof k !== 'string' || !WRITABLE.has(k)) {
+        badClear.push(typeof k === 'string' ? k : String(k));
+        continue;
+      }
+      if (clearKeys.indexOf(k) === -1) clearKeys.push(k);
+    }
+    if (badClear.length > 0) return fail('INVALID_FIELD', '不允许清空的字段：' + badClear.join(','));
+  }
+  const hasClear = clearKeys.length > 0;
+
   const fields = p.fields;
-  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return fail('INVALID_ARG', 'fields 必须是对象');
-  const keys = Object.keys(fields);
-  if (keys.length === 0) return fail('INVALID_ARG', 'fields 不能为空');
+  if (hasClear) {
+    /* 有 `clear` 在手 ⇒ `fields` 可缺席 / 可空（纯清空调用）；但传了就必须是对象。 */
+    if (fields !== undefined && fields !== null && (typeof fields !== 'object' || Array.isArray(fields))) {
+      return fail('INVALID_ARG', 'fields 必须是对象');
+    }
+  } else if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
+    return fail('INVALID_ARG', 'fields 必须是对象');
+  }
+  const keys = fields && typeof fields === 'object' && !Array.isArray(fields) ? Object.keys(fields) : [];
+  if (keys.length === 0 && !hasClear) return fail('INVALID_ARG', 'fields 不能为空');
   const bad = keys.filter((k) => !WRITABLE.has(k));
   if (bad.length > 0) return fail('INVALID_FIELD', '不允许修改的字段：' + bad.join(','));
 
@@ -252,6 +290,35 @@ async function updatePersonFields(db, payload) {
       }
       incoming[k] = typeof fields[k] === 'string' ? fields[k] : String(fields[k]);
     } else incoming[k] = fields[k];
+  }
+
+  /* ---- `clear` 置空：写进**同一份** `update` ⇒ 单次 `doc.update()` 下发，整批原子 ----
+     置空形态选「**类型空值**」这一支（**不选 `$unset`**）：标量 ⇒ `''`、数组型白名单键
+     （`CLEAR_ARRAY_FIELDS`）⇒ `[]`。理由：① 既有回读核验 `sameValue(after[k], update[k])`
+     原样可用（`$unset` 后键缺席，核验要另开分支）；② 下游 `getIndex` / `exportPersons`
+     拿到**稳定空值**而非缺键；③ 与消费方「空值 ＝ 清除」的既有语义同形。
+     同键既在 `fields` 又在 `clear` ⇒ 以 `clear` 为准（后写覆盖）。 */
+  for (const k of clearKeys) incoming[k] = CLEAR_ARRAY_FIELDS.has(k) ? [] : '';
+
+  /* ---- 姓/名四键在本单 ⇒ **同一份 `update`** 内重算 `name`（繁体优先）------------------
+     触发面：本次请求**涉及** `family_name` / `given_name` / `family_name_cht` /
+     `given_name_cht` 任一键（`fields` 与 `clear` 都算）；**四键全不涉 ⇒ `name` 一字不动**
+     （绝不把旧 `name` 揭盖重写 —— 这是负对照那条的硬口）。
+     取值优先级：`family_name_cht || family_name` ＋ `given_name_cht || given_name`；
+     两侧皆空 ⇒ 重算为**空串** `''`（**绝不写 `undefined`**）。
+     幂等：重算结果与现 `name` 相同 ⇒ 下方 `changed` 门不收它、不进 `update`（但**不因此
+     跳过本单其它键**）；不同 ⇒ 与其它键同批落一次 `doc().update()`，回读核验同路复用。 */
+  const NAME_SOURCE_KEYS = ['family_name', 'given_name', 'family_name_cht', 'given_name_cht'];
+  const nameTouched = NAME_SOURCE_KEYS.some((k) => keys.indexOf(k) !== -1 || clearKeys.indexOf(k) !== -1);
+  if (nameTouched) {
+    const eff = (k) => {
+      const v = Object.prototype.hasOwnProperty.call(incoming, k) ? incoming[k] : current[k];
+      if (typeof v === 'string') return v;
+      if (v === undefined || v === null) return '';
+      return String(v);
+    };
+    // 恒为字符串（两侧皆空 ⇒ ''），派生值覆盖同单显式 `name`（`name` 是派生面，不接受手写漂移）
+    incoming.name = (eff('family_name_cht') || eff('family_name')) + (eff('given_name_cht') || eff('given_name'));
   }
 
   const changed = [];
@@ -547,10 +614,10 @@ function projectIndexRow(doc, includeBiehao) {
     courtesy_name: asText(doc.courtesy_name),
     art_name: asText(doc.art_name),
     zhaihao: asText(doc.zhaihao),
-    // v1.155：两个年份供前端派生朝代（mature_year 优先、否则 birth_year）；dynasty 待前端切完后删
+    // v1.155：两个年份供前端派生朝代（mature_year 优先、否则 birth_year）。
+    // **S4-C**：`dynasty` 不再进索引投影（12 → 11；与 `INDEX_FIELDS` 同步）。
     birth_year: asYear(doc.birth_year),
     mature_year: asYear(doc.mature_year),
-    dynasty: asText(doc.dynasty),
     tags: asTextArray(doc.tags),
     cbdb_id: asText(doc.cbdb_id),
   };
